@@ -1,0 +1,15 @@
+# Local runtime config, build artifacts, and caches
+settings.ini
+*.exe
+*.zip
+dist/
+tools/__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+
+# Ignore user-imported local skins; keep only the 3 bundled skins
+skins/*
+!skins/W-09.png
+!skins/不锈钢脸盆.png
+!skins/樱wum.png
