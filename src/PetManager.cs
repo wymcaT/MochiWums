@@ -13,12 +13,13 @@ namespace MochiCatPet
 
         // Per-wum commands (when right-clicking a specific wum)
         private const uint CMD_ONE_BOUNCE = 1001;
-        private const uint CMD_ONE_SIZE_BASE = 1100;   // 1100..1104
-        private const uint CMD_ONE_SOFT_BASE = 1200;   // 1200..1202
+        private const uint CMD_ONE_SIZE_BASE = 1100;      // 1100..1104
+        private const uint CMD_ONE_SOFT_SLIDER = 1200;    // Live 0-100% slider window
+        private const uint CMD_ONE_SOFT_PCT_BASE = 1210;  // 1210..1216 quick percentages
         private const uint CMD_ONE_IMPORT_FILE = 1301;
         private const uint CMD_ONE_IMPORT_FOLDER = 1302;
         private const uint CMD_RECYCLE_ONE = 1401;
-        private const uint CMD_ONE_SKIN_BASE = 2000;   // 2000..2499
+        private const uint CMD_ONE_SKIN_BASE = 2000;      // 2000..2499
 
         // Global / multi-wum commands
         private const uint CMD_ALL_BOUNCE = 101;
@@ -32,8 +33,9 @@ namespace MochiCatPet
         private const uint CMD_IMPORT_FOLDER_GLOBAL = 109;
         private const uint CMD_RESET_JUGGLE_RECORD = 110;
 
-        private const uint CMD_ALL_SOFT_BASE = 200;    // 200..202
-        private const uint CMD_ALL_SIZE_BASE = 300;    // 300..304
+        private const uint CMD_ALL_SOFT_SLIDER = 200;     // Live 0-100% slider window (all wums)
+        private const uint CMD_ALL_SOFT_PCT_BASE = 210;   // 210..216 quick percentages
+        private const uint CMD_ALL_SIZE_BASE = 300;       // 300..304
         private const uint CMD_AUTO_HOP = 401;
         private const uint CMD_LEDGES = 402;
         private const uint CMD_HOVER = 403;
@@ -60,16 +62,30 @@ namespace MochiCatPet
         private readonly MenuHostForm _menuHost;
         private readonly float _dpiScale;
 
+        private static readonly int[] SoftQuickPcts = new int[] { 10, 25, 40, 55, 70, 85, 100 };
+        private static readonly string[] SoftQuickLabels = new string[]
+        {
+            "10%（高弹硬果冻）",
+            "25%（弹力果冻）",
+            "40%",
+            "55%（默认 · 软糯麻薯）",
+            "70%",
+            "85%（融化布丁）",
+            "100%（极限史莱姆）"
+        };
+
         private double _lastTickSec;
         private double _lastLedgeRefreshSec = -10.0;
         private double _lastMonitorRefreshSec = -10.0;
         private Rectangle[] _workAreas;
         private Rectangle _primaryWorkArea;
+        private SoftnessSliderForm _activeSlider;
+        private Point _lastMenuPos;
         private bool _disposed;
         private bool _menuOpen;
         private bool _exiting;
 
-        // Floating juggle challenge state ("wum数量 > 2 且全员悬空 >= 5 秒开始计时")
+        // Floating juggle challenge state ("wum数量 >= 2 且全员悬空 >= 5 秒开始计时")
         private double _juggleAirborneSec;
         private bool _juggleActive;
         private int _juggleActiveCount;
@@ -151,7 +167,7 @@ namespace MochiCatPet
             float petW = _settings.GetPetPixelSize(_dpiScale);
             float startX = wa.Right - petW * 1.45f;
             float startY = wa.Bottom - petW * 1.15f;
-            CatAgent first = SpawnCat(defaultSkin, _settings.Size, _settings.Softness, startX, startY);
+            CatAgent first = SpawnCat(defaultSkin, _settings.Size, _settings.SoftnessPercent, startX, startY);
             first.Mesh.ApplySquishWave(120f * (petW / 160f));
             first.Particles.SpawnSparkle(first.Mesh.ComX, first.Mesh.MinY, petW / 160f, 3);
 
@@ -165,7 +181,7 @@ namespace MochiCatPet
             _tickTimer.Start();
         }
 
-        private CatAgent SpawnCat(SkinEntry skin, SizePreset sizePreset, SoftnessPreset softnessPreset, float x, float bottomY)
+        private CatAgent SpawnCat(SkinEntry skin, SizePreset sizePreset, int softnessPercent, float x, float bottomY)
         {
             if (skin == null) skin = _skinManager.GetByIdOrDefault("default");
             CatTextureSet textures = _skinManager.LoadTextures(skin);
@@ -176,7 +192,7 @@ namespace MochiCatPet
                 _sound,
                 _rng,
                 sizePreset,
-                softnessPreset,
+                softnessPercent,
                 _dpiScale,
                 x,
                 bottomY,
@@ -207,9 +223,9 @@ namespace MochiCatPet
 
             try
             {
+                _lastMenuPos = new Point(sx, sy);
                 int active = ActiveCatCount();
                 string[] sizeLabels = new string[] { "迷你", "小号", "标准（默认）", "大号", "巨无霸" };
-                string[] softLabels = new string[] { "融化布丁（超软超晃）", "软糯麻薯（推荐 · 默认）", "弹力果冻（Q弹有劲）" };
 
                 // === SECTION 1: Individual Wum Editing (when right-clicking a specific wum!) ===
                 if (targetCat != null && !targetCat.IsDissolving)
@@ -241,13 +257,16 @@ namespace MochiCatPet
                     }
                     Win32.AppendMenu(hMenu, Win32.MF_POPUP, new UIntPtr((ulong)hOneSize.ToInt64()), "📏 调整这只的大小");
 
-                    // Individual softness submenu
+                    // Individual softness submenu (live 0-100% slider + quick percentage picks!)
                     IntPtr hOneSoft = Win32.CreatePopupMenu();
-                    for (int i = 0; i < softLabels.Length; i++)
+                    AppendItem(hOneSoft, CMD_ONE_SOFT_SLIDER, "🎚️ 打开实时滑条调节 (0%~100%)...", false, true);
+                    Win32.AppendMenu(hOneSoft, Win32.MF_SEPARATOR, UIntPtr.Zero, null);
+                    for (int i = 0; i < SoftQuickPcts.Length; i++)
                     {
-                        AppendItem(hOneSoft, CMD_ONE_SOFT_BASE + (uint)i, softLabels[i], ((int)targetCat.IndividualSoftness == i), true);
+                        AppendItem(hOneSoft, CMD_ONE_SOFT_PCT_BASE + (uint)i, SoftQuickLabels[i], targetCat.IndividualSoftnessPercent == SoftQuickPcts[i], true);
                     }
-                    Win32.AppendMenu(hMenu, Win32.MF_POPUP, new UIntPtr((ulong)hOneSoft.ToInt64()), "🍮 调整这只的软硬度");
+                    string oneSoftTitle = string.Format("🍮 调整这只的软度（{0}%）", targetCat.IndividualSoftnessPercent);
+                    Win32.AppendMenu(hMenu, Win32.MF_POPUP, new UIntPtr((ulong)hOneSoft.ToInt64()), oneSoftTitle);
 
                     string recycleText = (active <= 1) ? "💨 回收这只软软wum（并退出）" : "💨 回收这只软软wum";
                     AppendItem(hMenu, CMD_RECYCLE_ONE, recycleText, false, true);
@@ -317,11 +336,14 @@ namespace MochiCatPet
                 Win32.AppendMenu(hGlobal, Win32.MF_POPUP, new UIntPtr((ulong)hAllSize.ToInt64()), "📏 全部统一大小");
 
                 IntPtr hAllSoft = Win32.CreatePopupMenu();
-                for (int i = 0; i < softLabels.Length; i++)
+                AppendItem(hAllSoft, CMD_ALL_SOFT_SLIDER, "🎚️ 打开实时滑条调节（全部）...", false, true);
+                Win32.AppendMenu(hAllSoft, Win32.MF_SEPARATOR, UIntPtr.Zero, null);
+                for (int i = 0; i < SoftQuickPcts.Length; i++)
                 {
-                    AppendItem(hAllSoft, CMD_ALL_SOFT_BASE + (uint)i, softLabels[i], ((int)_settings.Softness == i), true);
+                    AppendItem(hAllSoft, CMD_ALL_SOFT_PCT_BASE + (uint)i, SoftQuickLabels[i], _settings.SoftnessPercent == SoftQuickPcts[i], true);
                 }
-                Win32.AppendMenu(hGlobal, Win32.MF_POPUP, new UIntPtr((ulong)hAllSoft.ToInt64()), "🍮 全部统一软硬度");
+                string allSoftTitle = string.Format("🍮 全部统一软度（{0}%）", _settings.SoftnessPercent);
+                Win32.AppendMenu(hGlobal, Win32.MF_POPUP, new UIntPtr((ulong)hAllSoft.ToInt64()), allSoftTitle);
 
                 Win32.AppendMenu(hGlobal, Win32.MF_SEPARATOR, UIntPtr.Zero, null);
                 AppendItem(hGlobal, CMD_CLICK_THROUGH, "👻 鼠标穿透（勿扰模式）", _settings.ClickThrough, true);
@@ -334,10 +356,10 @@ namespace MochiCatPet
                 }
                 Win32.AppendMenu(hMenu, Win32.MF_POPUP, new UIntPtr((ulong)hGlobal.ToInt64()), "⚙️ 全局设置与皮肤管理");
 
-                // Juggle challenge record info row
+                // Juggle challenge record info row (2+ wums!)
                 string juggleInfo = (_settings.BestJuggleSeconds > 0.001)
-                    ? string.Format("🏆 浮空挑战最佳：{0:F2} 秒（{1}只）", _settings.BestJuggleSeconds, Math.Max(3, _settings.BestJuggleCount))
-                    : "🎮 浮空挑战：3只以上全抛悬空5秒触发";
+                    ? string.Format("🏆 浮空挑战最佳：{0:F2} 秒（{1}只）", _settings.BestJuggleSeconds, Math.Max(2, _settings.BestJuggleCount))
+                    : "🎮 浮空挑战：2只以上全抛悬空5秒触发";
                 AppendItem(hMenu, 0, juggleInfo, false, false);
 
                 Win32.AppendMenu(hMenu, Win32.MF_SEPARATOR, UIntPtr.Zero, null);
@@ -440,7 +462,7 @@ namespace MochiCatPet
                 return;
             }
 
-            // 4. Per-wum size & softness
+            // 4. Per-wum size & softness (slider or quick percentage)
             if (cmd >= CMD_ONE_SIZE_BASE && cmd <= CMD_ONE_SIZE_BASE + 4)
             {
                 if (targetCat != null && !targetCat.IsDissolving)
@@ -449,16 +471,24 @@ namespace MochiCatPet
                 }
                 return;
             }
-            if (cmd >= CMD_ONE_SOFT_BASE && cmd <= CMD_ONE_SOFT_BASE + 2)
+            if (cmd == CMD_ONE_SOFT_SLIDER)
             {
                 if (targetCat != null && !targetCat.IsDissolving)
                 {
-                    targetCat.SetIndividualSoftness((SoftnessPreset)(cmd - CMD_ONE_SOFT_BASE));
+                    OpenSoftnessSlider(targetCat);
+                }
+                return;
+            }
+            if (cmd >= CMD_ONE_SOFT_PCT_BASE && cmd < CMD_ONE_SOFT_PCT_BASE + (uint)SoftQuickPcts.Length)
+            {
+                if (targetCat != null && !targetCat.IsDissolving)
+                {
+                    targetCat.SetIndividualSoftnessPercent(SoftQuickPcts[cmd - CMD_ONE_SOFT_PCT_BASE], true);
                 }
                 return;
             }
 
-            // 5. Global unified size & softness
+            // 5. Global unified size & softness (slider or quick percentage)
             if (cmd >= CMD_ALL_SIZE_BASE && cmd <= CMD_ALL_SIZE_BASE + 4)
             {
                 _settings.Size = (SizePreset)(cmd - CMD_ALL_SIZE_BASE);
@@ -469,13 +499,19 @@ namespace MochiCatPet
                 }
                 return;
             }
-            if (cmd >= CMD_ALL_SOFT_BASE && cmd <= CMD_ALL_SOFT_BASE + 2)
+            if (cmd == CMD_ALL_SOFT_SLIDER)
             {
-                _settings.Softness = (SoftnessPreset)(cmd - CMD_ALL_SOFT_BASE);
+                OpenSoftnessSlider(null);
+                return;
+            }
+            if (cmd >= CMD_ALL_SOFT_PCT_BASE && cmd < CMD_ALL_SOFT_PCT_BASE + (uint)SoftQuickPcts.Length)
+            {
+                int pct = SoftQuickPcts[cmd - CMD_ALL_SOFT_PCT_BASE];
+                _settings.SoftnessPercent = pct;
                 _settings.Save();
                 for (int i = 0; i < _cats.Count; i++)
                 {
-                    if (!_cats[i].IsDissolving) _cats[i].SetIndividualSoftness(_settings.Softness);
+                    if (!_cats[i].IsDissolving) _cats[i].SetIndividualSoftnessPercent(pct, true);
                 }
                 return;
             }
@@ -628,6 +664,80 @@ namespace MochiCatPet
             }
         }
 
+        private void OpenSoftnessSlider(CatAgent singleTarget)
+        {
+            if (_activeSlider != null && !_activeSlider.IsDisposed)
+            {
+                _activeSlider.Close();
+                _activeSlider.Dispose();
+                _activeSlider = null;
+            }
+
+            string title;
+            int initPct;
+            if (singleTarget != null && !singleTarget.IsDissolving)
+            {
+                string nm = singleTarget.CurrentSkin != null ? singleTarget.CurrentSkin.DisplayName : "软软wum";
+                title = "软度滑条 · " + nm;
+                initPct = singleTarget.IndividualSoftnessPercent;
+            }
+            else
+            {
+                title = "软度滑条 · 全部软软wum";
+                initPct = _settings.SoftnessPercent;
+            }
+
+            Rectangle monWa = Win32.FindMonitorForPoint(_workAreas, _lastMenuPos.X, _lastMenuPos.Y);
+            _activeSlider = new SoftnessSliderForm(
+                title,
+                initPct,
+                delegate(int newPct)
+                {
+                    if (singleTarget != null)
+                    {
+                        if (!singleTarget.IsDissolving)
+                        {
+                            singleTarget.SetIndividualSoftnessPercent(newPct, false);
+                            singleTarget.Mesh.ApplySquishWave(85f * (singleTarget.Mesh.PetWidth / 160f));
+                        }
+                    }
+                    else
+                    {
+                        _settings.SoftnessPercent = newPct;
+                        _settings.Save();
+                        for (int i = 0; i < _cats.Count; i++)
+                        {
+                            if (!_cats[i].IsDissolving)
+                            {
+                                _cats[i].SetIndividualSoftnessPercent(newPct, false);
+                                _cats[i].Mesh.ApplySquishWave(85f * (_cats[i].Mesh.PetWidth / 160f));
+                            }
+                        }
+                    }
+                },
+                delegate()
+                {
+                    double now = _clock.Elapsed.TotalSeconds;
+                    if (singleTarget != null && !singleTarget.IsDissolving)
+                    {
+                        singleTarget.TriggerPlayfulBounce(now);
+                    }
+                    else
+                    {
+                        for (int i = 0; i < _cats.Count; i++)
+                        {
+                            if (!_cats[i].IsDissolving) _cats[i].TriggerPlayfulBounce(now);
+                        }
+                    }
+                },
+                _lastMenuPos,
+                monWa);
+
+            _activeSlider.Show();
+            Win32.SetForegroundWindow(_activeSlider.Handle);
+            _activeSlider.Activate();
+        }
+
         private void SpawnWithSkin(SkinEntry skin, double now)
         {
             try
@@ -635,7 +745,7 @@ namespace MochiCatPet
                 Rectangle wa = _primaryWorkArea;
                 float petW = _settings.GetPetPixelSize(_dpiScale);
                 float x = wa.Left + wa.Width * (0.20f + (float)_rng.NextDouble() * 0.60f);
-                CatAgent c = SpawnCat(skin, _settings.Size, _settings.Softness, x, wa.Top + petW * 1.4f);
+                CatAgent c = SpawnCat(skin, _settings.Size, _settings.SoftnessPercent, x, wa.Top + petW * 1.4f);
                 c.Particles.SpawnHeart(c.Mesh.ComX, c.Mesh.MinY, petW / 160f);
                 _sound.Play(CatSoundKind.Hop, _settings.SoundEnabled, now);
             }
@@ -803,8 +913,8 @@ namespace MochiCatPet
                 }
             }
 
-            // Trigger condition: more than 2 wums (> 2, i.e. 3+) AND all active wums airborne!
-            if (activeCount > 2 && allAirborne)
+            // Trigger condition: 2 or more wums (>= 2) AND all active wums airborne!
+            if (activeCount >= 2 && allAirborne)
             {
                 _juggleAirborneSec += dt;
                 if (_juggleAirborneSec >= 5.0)
@@ -827,7 +937,7 @@ namespace MochiCatPet
             {
                 if (_juggleActive)
                 {
-                    // Challenge ended: a wum landed (or wum count dropped <= 2)
+                    // Challenge ended: a wum landed (or wum count dropped < 2)
                     double finalScore = _juggleAirborneSec;
                     _juggleLastScore = finalScore;
                     _juggleActive = false;
@@ -835,7 +945,7 @@ namespace MochiCatPet
                     if (finalScore > _settings.BestJuggleSeconds)
                     {
                         _settings.BestJuggleSeconds = finalScore;
-                        _settings.BestJuggleCount = Math.Max(3, _juggleActiveCount);
+                        _settings.BestJuggleCount = Math.Max(2, _juggleActiveCount);
                         _settings.Save();
                         _juggleResultMode = JuggleHudMode.NewRecord;
                         _juggleResultTimer = 4.0f;
@@ -864,7 +974,7 @@ namespace MochiCatPet
                 _juggleResultTimer -= dt;
                 float targetA = (_juggleResultTimer < 0.45f) ? Math.Max(0f, _juggleResultTimer / 0.45f) : 1.0f;
                 _juggleHudAlpha = targetA;
-                _juggleHud.UpdateHud(_juggleResultMode, _juggleLastScore, _settings.BestJuggleSeconds, Math.Max(3, _juggleActiveCount), _juggleResultMode == JuggleHudMode.NewRecord, _juggleHudAlpha, primaryWa);
+                _juggleHud.UpdateHud(_juggleResultMode, _juggleLastScore, _settings.BestJuggleSeconds, Math.Max(2, _juggleActiveCount), _juggleResultMode == JuggleHudMode.NewRecord, _juggleHudAlpha, primaryWa);
                 if (_juggleResultTimer <= 0f)
                 {
                     _juggleResultMode = JuggleHudMode.Hidden;
@@ -975,6 +1085,7 @@ namespace MochiCatPet
             }
             catch { }
 
+            try { if (_activeSlider != null && !_activeSlider.IsDisposed) _activeSlider.Dispose(); } catch { }
             try { if (_juggleHud != null && !_juggleHud.IsDisposed) _juggleHud.Dispose(); } catch { }
             try { if (_menuHost != null && !_menuHost.IsDisposed) _menuHost.Dispose(); } catch { }
             try { _sound.Dispose(); } catch { }

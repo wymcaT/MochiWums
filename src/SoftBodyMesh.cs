@@ -59,6 +59,8 @@ namespace MochiCatPet
         public float PetWidth;
         public float PetHeight;
         public float AspectRatio;
+        public bool IsFacingLeft { get; private set; }
+        public int SoftnessPercent { get; private set; }
 
         // Derived state updated every frame
         public float ComX, ComY;
@@ -79,6 +81,7 @@ namespace MochiCatPet
         public float TargetSquashY = 1.0f;
         public float CurrentSquashX = 1.0f;
         public float CurrentSquashY = 1.0f;
+        public float TurnSquashX = 1.0f;
         public float TargetTiltBias = 0.0f;
         public float MeltFactor = 0.0f; // 0 = normal, 1 = melted pancake
 
@@ -350,30 +353,70 @@ namespace MochiCatPet
 
         public void ApplySoftnessPreset(SoftnessPreset preset)
         {
-            switch (preset)
+            if (preset == SoftnessPreset.Pudding) ApplySoftnessPercent(85);
+            else if (preset == SoftnessPreset.Jelly) ApplySoftnessPercent(20);
+            else ApplySoftnessPercent(55);
+        }
+
+        public void ApplySoftnessPercent(int percent)
+        {
+            percent = PetSettings.ClampSoftness(percent);
+            SoftnessPercent = percent;
+            float t = percent / 100.0f;
+
+            // Smooth perceptual curve from 0% (firm snappy gummy) -> 55% (balanced mochi) -> 100% (ultra-soft slime pudding)
+            _distRelCompliance = 1.65f * (float)Math.Pow(17.5, t);
+            _areaRelCompliance = 0.11f * (float)Math.Pow(6.8, t);
+            _shapeAlpha = 0.042f * (float)Math.Pow(0.145, t);
+            _internalDamping = 0.985f + 0.0062f * t;
+            _bounceRestitution = 0.52f - 0.27f * t;
+        }
+
+        /// <summary>
+        /// Mirrors the soft-body silhouette, rest geometry, quad winding (preserving positive signed areas),
+        /// and particle offsets horizontally around the center of mass so asymmetric ears & face flip seamlessly!
+        /// </summary>
+        public void SetFacingLeft(bool facingLeft)
+        {
+            if (IsFacingLeft == facingLeft) return;
+            IsFacingLeft = facingLeft;
+
+            float cx = ComX;
+            float prevCx = 0f, mSum = 0f;
+            for (int i = 0; i < NodeCount; i++)
             {
-                case SoftnessPreset.Pudding: // 融化布丁：超软超晃超Q弹
-                    _distRelCompliance = 16.5f;
-                    _areaRelCompliance = 0.55f;
-                    _shapeAlpha = 0.0085f;
-                    _internalDamping = 0.990f;
-                    _bounceRestitution = 0.28f;
-                    break;
-                case SoftnessPreset.Jelly: // 弹力果冻：更有弹性更Q弹
-                    _distRelCompliance = 3.2f;
-                    _areaRelCompliance = 0.18f;
-                    _shapeAlpha = 0.028f;
-                    _internalDamping = 0.990f;
-                    _bounceRestitution = 0.48f;
-                    break;
-                default: // SoftnessPreset.Mochi 软糯麻薯：默认超舒服软软手感
-                    _distRelCompliance = 7.8f;
-                    _areaRelCompliance = 0.32f;
-                    _shapeAlpha = 0.0155f;
-                    _internalDamping = 0.988f;
-                    _bounceRestitution = 0.36f;
-                    break;
+                float m = Mass[i];
+                mSum += m;
+                prevCx += m * PrevX[i];
             }
+            prevCx /= Math.Max(1e-4f, mSum);
+
+            for (int i = 0; i < NodeCount; i++)
+            {
+                BaseRestX[i] = -BaseRestX[i];
+                RestX[i] = -RestX[i];
+                // Mirror particle offset around COM while keeping overall translational momentum ComVx intact!
+                X[i] = cx - (X[i] - cx);
+                PrevX[i] = prevCx - (PrevX[i] - prevCx);
+                float relVx = Vx[i] - ComVx;
+                Vx[i] = ComVx - relVx;
+            }
+
+            // Flip quad horizontal winding (V00 <-> V10, V01 <-> V11) so all 4 triangle RestAreas remain strictly positive!
+            for (int qi = 0; qi < Quads.Length; qi++)
+            {
+                QuadCell q = Quads[qi];
+                int t0 = q.V00; q.V00 = q.V10; q.V10 = t0;
+                int t1 = q.V01; q.V01 = q.V11; q.V11 = t1;
+                q.RestAreaA = SignedTriArea(RestX[q.V00], RestY[q.V00], RestX[q.V10], RestY[q.V10], RestX[q.V11], RestY[q.V11]);
+                q.RestAreaB = SignedTriArea(RestX[q.V00], RestY[q.V00], RestX[q.V11], RestY[q.V11], RestX[q.V01], RestY[q.V01]);
+                q.RestAreaC = SignedTriArea(RestX[q.V00], RestY[q.V00], RestX[q.V10], RestY[q.V10], RestX[q.V01], RestY[q.V01]);
+                q.RestAreaD = SignedTriArea(RestX[q.V10], RestY[q.V10], RestX[q.V11], RestY[q.V11], RestX[q.V01], RestY[q.V01]);
+                Quads[qi] = q;
+            }
+
+            RotationAngle = -RotationAngle;
+            UpdateDerivedState();
         }
 
         public void SetSize(float newWidth, bool preservePosition)
@@ -533,11 +576,17 @@ namespace MochiCatPet
                 QuadCell q = Quads[i];
                 float u0 = U[q.V00], v0 = V[q.V00];
                 float u1 = U[q.V11], v1 = V[q.V11];
-                if (targetU >= u0 - 0.001f && targetU <= u1 + 0.001f &&
-                    targetV >= v0 - 0.001f && targetV <= v1 + 0.001f)
+                float uMin = u0 < u1 ? u0 : u1;
+                float uMax = u0 > u1 ? u0 : u1;
+                float vMin = v0 < v1 ? v0 : v1;
+                float vMax = v0 > v1 ? v0 : v1;
+                if (targetU >= uMin - 0.001f && targetU <= uMax + 0.001f &&
+                    targetV >= vMin - 0.001f && targetV <= vMax + 0.001f)
                 {
-                    float tx = (u1 > u0) ? (targetU - u0) / (u1 - u0) : 0f;
-                    float ty = (v1 > v0) ? (targetV - v0) / (v1 - v0) : 0f;
+                    float du = u1 - u0;
+                    float dv = v1 - v0;
+                    float tx = (Math.Abs(du) > 1e-5f) ? (targetU - u0) / du : 0f;
+                    float ty = (Math.Abs(dv) > 1e-5f) ? (targetV - v0) / dv : 0f;
                     if (tx < 0f) tx = 0f; else if (tx > 1f) tx = 1f;
                     if (ty < 0f) ty = 0f; else if (ty > 1f) ty = 1f;
                     float a = (1f - tx) * (1f - ty);
@@ -803,9 +852,9 @@ namespace MochiCatPet
             float sizeScale = PetWidth / 160.0f;
             float gravity = (IsGrabbed ? 2450f : 1580f) * sizeScale;
 
-            // Gentle idle breathing ripple when resting
+            // Gentle idle breathing ripple when resting (+ smooth horizontal turn squeeze!)
             float breathWave = (float)Math.Sin(timeSec * 2.4f);
-            float effSquashX = CurrentSquashX * (1f + 0.022f * breathWave) * (1f + 0.28f * MeltFactor);
+            float effSquashX = CurrentSquashX * TurnSquashX * (1f + 0.022f * breathWave) * (1f + 0.28f * MeltFactor);
             float effSquashY = CurrentSquashY * (1f - 0.024f * breathWave) * (1f - 0.35f * MeltFactor);
 
             LastImpactSpeed = 0f;

@@ -23,7 +23,7 @@ namespace MochiCatPet
 
     public sealed class PetSettings
     {
-        public SoftnessPreset Softness = SoftnessPreset.Mochi;
+        public int SoftnessPercent = 55; // 0 = 最Q弹紧实, 55 = 默认软糯麻薯, 85 = 融化布丁, 100 = 极限软史莱姆
         public SizePreset Size = SizePreset.Medium;
         public string DefaultSkinId = "default";
         public bool AutoHop = true;
@@ -38,6 +38,23 @@ namespace MochiCatPet
         // Floating juggle mini-game local best record
         public double BestJuggleSeconds = 0.0;
         public int BestJuggleCount = 0;
+
+        public static int ClampSoftness(int pct)
+        {
+            if (pct < 0) return 0;
+            if (pct > 100) return 100;
+            return pct;
+        }
+
+        public static string DescribeSoftness(int pct)
+        {
+            pct = ClampSoftness(pct);
+            if (pct <= 15) return "高弹硬果冻";
+            if (pct <= 35) return "弹力果冻";
+            if (pct <= 65) return "软糯麻薯";
+            if (pct <= 88) return "融化布丁";
+            return "极限史莱姆";
+        }
 
         public float GetPetPixelSize(float dpiScale)
         {
@@ -71,7 +88,7 @@ namespace MochiCatPet
                 string path = GetSettingsPath();
                 string[] lines = new string[]
                 {
-                    "Softness=" + ((int)Softness).ToString(CultureInfo.InvariantCulture),
+                    "SoftnessPercent=" + ClampSoftness(SoftnessPercent).ToString(CultureInfo.InvariantCulture),
                     "Size=" + ((int)Size).ToString(CultureInfo.InvariantCulture),
                     "DefaultSkinId=" + (DefaultSkinId ?? "default"),
                     "AutoHop=" + (AutoHop ? "1" : "0"),
@@ -115,8 +132,15 @@ namespace MochiCatPet
                 int iv;
                 double dv;
                 string val;
-                if (map.TryGetValue("Softness", out val) && int.TryParse(val, out iv) && iv >= 0 && iv <= 2)
-                    s.Softness = (SoftnessPreset)iv;
+                if (map.TryGetValue("SoftnessPercent", out val) && int.TryParse(val, out iv))
+                    s.SoftnessPercent = ClampSoftness(iv);
+                else if (map.TryGetValue("Softness", out val) && int.TryParse(val, out iv) && iv >= 0 && iv <= 2)
+                {
+                    // Migrate legacy 3-level preset cleanly
+                    if (iv == 0) s.SoftnessPercent = 85;
+                    else if (iv == 2) s.SoftnessPercent = 20;
+                    else s.SoftnessPercent = 55;
+                }
                 if (map.TryGetValue("Size", out val) && int.TryParse(val, out iv) && iv >= 0 && iv <= 4)
                     s.Size = (SizePreset)iv;
                 if (map.TryGetValue("DefaultSkinId", out val) && val.Length > 0)

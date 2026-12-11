@@ -74,11 +74,12 @@ namespace MochiCatPet
             {
                 sg.Clear(Color.FromArgb(240, 244, 250));
 
-                // Panel 1: 樱wum with dynamic happy ^ ^ expression + watercolor rosy blush + hearts!
+                // Panel 1: 樱wum facing LEFT (horizontal mirror flip!) with dynamic happy ^ ^ + rosy blush + hearts!
                 SkinEntry skSakura = sm.GetByIdOrDefault("樱wum");
                 CatTextureSet texSakura = sm.LoadTextures(skSakura);
                 SoftBodyMesh m1 = new SoftBodyMesh(texSakura.Expressions[0], petWidth, 400f, 598f);
-                m1.ApplySoftnessPreset(SoftnessPreset.Mochi);
+                m1.ApplySoftnessPercent(55);
+                m1.SetFacingLeft(true);
                 m1.TargetSquashX = 1.08f;
                 m1.TargetSquashY = 0.92f;
                 ParticleSystem p1 = new ParticleSystem(new Random(11));
@@ -90,13 +91,14 @@ namespace MochiCatPet
                 }
                 BlitPanel(sg, renderer, m1, texSakura.Expressions[(int)CatExpression.Happy], p1,
                     texSakura.SupportsCheekBlush ? 0.95f : 0f, 598f, 0, 0,
-                    "1. 樱wum（动态 ^ ^ 表情 + 腮红）", labelFont, labelBrush, 0f);
+                    "1. 樱wum 水平反转转向（朝左 + 腮红）", labelFont, labelBrush, 0f);
 
-                // Panel 2: W-09 skin squashed on juicy landing!
+                // Panel 2: W-09 skin facing LEFT at 95% ultra-soft slime softness!
                 SkinEntry skW09 = sm.GetByIdOrDefault("W-09");
                 CatTextureSet texW09 = sm.LoadTextures(skW09);
                 SoftBodyMesh m2 = new SoftBodyMesh(texW09.Expressions[0], petWidth, 400f, 380f);
-                m2.ApplySoftnessPreset(SoftnessPreset.Mochi);
+                m2.ApplySoftnessPercent(95);
+                m2.SetFacingLeft(true);
                 m2.ApplyWholeBodyImpulse(95f, 880f, 0f);
                 ParticleSystem p2 = new ParticleSystem(new Random(22));
                 int hitFrames = 0;
@@ -112,13 +114,13 @@ namespace MochiCatPet
                     p2.Update(1f / 60f);
                 }
                 BlitPanel(sg, renderer, m2, texW09.Expressions[0], p2, 0f, 598f, cellSize, 0,
-                    "2. W-09 皮肤（软体落地 Q 弹）", labelFont, labelBrush, 0f);
+                    "2. W-09 朝左 + 95% 软度 Q 弹落地", labelFont, labelBrush, 0f);
 
-                // Panel 3: 不锈钢脸盆 picked up by the right rim & dangling softly!
+                // Panel 3: 不锈钢脸盆 at 100% slime softness lifted by rim!
                 SkinEntry skBasin = sm.GetByIdOrDefault("不锈钢脸盆");
                 CatTextureSet texBasin = sm.LoadTextures(skBasin);
                 SoftBodyMesh m3 = new SoftBodyMesh(texBasin.Expressions[0], petWidth * 1.05f, 400f, 520f);
-                m3.ApplySoftnessPreset(SoftnessPreset.Pudding);
+                m3.ApplySoftnessPercent(100);
                 float rimX, rimY;
                 m3.MapUvToWorld(0.86f, 0.36f, out rimX, out rimY);
                 m3.BeginGrab(rimX, rimY, 0.86f, 0.36f);
@@ -129,12 +131,12 @@ namespace MochiCatPet
                     m3.Step(1f / 60f, bounds, null, false, k / 60f);
                 }
                 BlitPanel(sg, renderer, m3, texBasin.Expressions[0], null, 0f, 598f, 0, cellSize,
-                    "3. 不锈钢脸盆（软软布丁拎起！）", labelFont, labelBrush, 0f);
+                    "3. 不锈钢脸盆（100% 软度史莱姆拎起）", labelFont, labelBrush, 0f);
 
-                // Panel 4: Floating Juggle Mini-Game HUD Preview (Running + New Record!)
-                sg.DrawString("4. 右上角浮空挑战计时器 HUD 预览", labelFont, labelBrush, cellSize + 14, cellSize + 12);
-                using (Bitmap hudRunning = JuggleHudWindow.RenderCardBitmap(380, 152, 1.32f, JuggleHudMode.Running, 7.84, 12.35, 3, false))
-                using (Bitmap hudRecord = JuggleHudWindow.RenderCardBitmap(380, 152, 1.32f, JuggleHudMode.NewRecord, 14.62, 14.62, 4, true))
+                // Panel 4: Floating Juggle Mini-Game HUD Preview (2-wum support!)
+                sg.DrawString("4. 浮空挑战 HUD（现已支持 2 只及以上）", labelFont, labelBrush, cellSize + 14, cellSize + 12);
+                using (Bitmap hudRunning = JuggleHudWindow.RenderCardBitmap(380, 152, 1.32f, JuggleHudMode.Running, 7.84, 12.35, 2, false))
+                using (Bitmap hudRecord = JuggleHudWindow.RenderCardBitmap(380, 152, 1.32f, JuggleHudMode.NewRecord, 14.62, 14.62, 2, true))
                 {
                     sg.DrawImageUnscaled(hudRunning, cellSize + 36, cellSize + 68);
                     sg.DrawImageUnscaled(hudRecord, cellSize + 36, cellSize + 252);

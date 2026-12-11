@@ -32,7 +32,7 @@ namespace MochiCatPet
 
         public SkinEntry CurrentSkin { get; private set; }
         public SizePreset IndividualSize { get; private set; }
-        public SoftnessPreset IndividualSoftness { get; private set; }
+        public int IndividualSoftnessPercent { get; private set; }
 
         public PetAiState AiState { get { return _aiState; } }
         public bool IsBeingPetted { get { return _isBeingPetted; } }
@@ -65,6 +65,7 @@ namespace MochiCatPet
         // Social interaction with other wums
         private CatAgent _socialTarget;
         private bool _socialWantStack;
+        private bool _nuzzleFacingLeft;
         private float _socialHeartCooldown;
         private float _collisionReactCooldown;
 
@@ -76,6 +77,12 @@ namespace MochiCatPet
         private float _dizzyTimer = 0f;
         private float _blushAmount = 0f;
         private bool _isBeingPetted = false;
+
+        // Lively horizontal flip / turn animation state
+        private bool _desiredFacingLeft;
+        private float _turnAnimTime = -1f;
+        private bool _turnSwapped;
+        private float _turnCooldown;
 
         // Pointer drag & high-response throw history tracking
         private bool _pointerDown;
@@ -119,7 +126,7 @@ namespace MochiCatPet
             SoundSynth sound,
             Random rng,
             SizePreset sizePreset,
-            SoftnessPreset softnessPreset,
+            int softnessPercent,
             float dpiScale,
             float startX,
             float startBottomY,
@@ -132,12 +139,12 @@ namespace MochiCatPet
             _rng = rng;
             _onRightClick = onRightClick;
             IndividualSize = sizePreset;
-            IndividualSoftness = softnessPreset;
+            IndividualSoftnessPercent = PetSettings.ClampSoftness(softnessPercent);
 
             float petWidth = PetSettings.GetPixelSizeForPreset(sizePreset, dpiScale);
             Particles = new ParticleSystem(rng);
             Mesh = new SoftBodyMesh(textures.Expressions[0], petWidth, startX, startBottomY);
-            Mesh.ApplySoftnessPreset(softnessPreset);
+            Mesh.ApplySoftnessPercent(IndividualSoftnessPercent);
 
             int canvasSize = ComputeCanvasSize(petWidth, textures.AspectRatio);
             Renderer = new JellyRenderer(canvasSize);
@@ -187,13 +194,15 @@ namespace MochiCatPet
             float bottomY = Mesh.MaxY;
             float vx = Mesh.ComVx;
             float vy = Mesh.ComVy;
+            bool wasFacingLeft = Mesh.IsFacingLeft;
 
             CurrentSkin = skin;
             _textures = textures;
 
             float petW = PetSettings.GetPixelSizeForPreset(IndividualSize, dpiScale);
             SoftBodyMesh newMesh = new SoftBodyMesh(textures.Expressions[0], petW, cx, bottomY);
-            newMesh.ApplySoftnessPreset(IndividualSoftness);
+            newMesh.ApplySoftnessPercent(IndividualSoftnessPercent);
+            if (wasFacingLeft) newMesh.SetFacingLeft(true);
             newMesh.ApplyWholeBodyImpulse(vx * 0.5f, vy * 0.5f, 0f);
             newMesh.ApplySquishWave(175f * (petW / 160f));
             Mesh = newMesh;
@@ -216,11 +225,70 @@ namespace MochiCatPet
             }
         }
 
-        public void SetIndividualSoftness(SoftnessPreset preset)
+        public void SetIndividualSoftnessPercent(int percent, bool wiggle)
         {
-            IndividualSoftness = preset;
-            Mesh.ApplySoftnessPreset(preset);
-            Mesh.ApplySquishWave(155f * (Mesh.PetWidth / 160f));
+            IndividualSoftnessPercent = PetSettings.ClampSoftness(percent);
+            Mesh.ApplySoftnessPercent(IndividualSoftnessPercent);
+            if (wiggle)
+            {
+                Mesh.ApplySquishWave(155f * (Mesh.PetWidth / 160f));
+            }
+        }
+
+        public void RequestFacingLeft(bool facingLeft, bool forceImmediate)
+        {
+            if (_isDissolving || Mesh.IsGrabbed) return;
+            if (facingLeft == _desiredFacingLeft && _turnAnimTime < 0f && Mesh.IsFacingLeft == facingLeft) return;
+            if (!forceImmediate && _turnCooldown > 0f) return;
+
+            _desiredFacingLeft = facingLeft;
+            _turnAnimTime = 0f;
+            _turnSwapped = false;
+            _turnCooldown = 0.40f;
+        }
+
+        private void UpdateTurnAnimation(float dt)
+        {
+            if (_turnCooldown > 0f) _turnCooldown = Math.Max(0f, _turnCooldown - dt);
+
+            if (_turnAnimTime < 0f)
+            {
+                Mesh.TurnSquashX = 1.0f;
+                return;
+            }
+
+            const float halfDur = 0.08f;
+            const float totalDur = 0.16f;
+            _turnAnimTime += dt;
+
+            if (_turnAnimTime < halfDur)
+            {
+                float p = _turnAnimTime / halfDur;
+                // Smooth squeeze inward to 0.34x width
+                Mesh.TurnSquashX = 1.0f - 0.66f * (p * p);
+            }
+            else if (_turnAnimTime < totalDur)
+            {
+                if (!_turnSwapped)
+                {
+                    _turnSwapped = true;
+                    Mesh.SetFacingLeft(_desiredFacingLeft);
+                }
+                float p = (_turnAnimTime - halfDur) / halfDur;
+                // Pop cheerfully back out with tiny playful overshoot (0.34 -> 1.06 -> 1.0)
+                float ease = 1f - (1f - p) * (1f - p);
+                Mesh.TurnSquashX = 0.34f + 0.66f * ease + (float)Math.Sin(p * Math.PI) * 0.06f;
+            }
+            else
+            {
+                if (!_turnSwapped)
+                {
+                    _turnSwapped = true;
+                    Mesh.SetFacingLeft(_desiredFacingLeft);
+                }
+                Mesh.TurnSquashX = 1.0f;
+                _turnAnimTime = -1f;
+            }
         }
 
         public void ApplyGlobalWindowFlags()
@@ -312,6 +380,7 @@ namespace MochiCatPet
             WakeUp();
             float scale = Mesh.PetWidth / 160f;
             float dir = (_rng.Next(2) == 0) ? -1f : 1f;
+            RequestFacingLeft(dir < 0f, true);
             Mesh.ApplyHopLaunch(dir * (180f + (float)_rng.NextDouble() * 190f) * scale, -(640f + (float)_rng.NextDouble() * 140f) * scale);
             Mesh.ApplySquishWave(180f * scale);
             _happyTimer = 1.4f;
@@ -332,16 +401,18 @@ namespace MochiCatPet
             _happyTimer = Math.Max(_happyTimer, duration);
         }
 
-        public void TriggerStartNuzzle(CatAgent partner, float duration)
+        public void TriggerStartNuzzle(CatAgent partner, float duration, bool faceLeft)
         {
             if (Mesh.IsGrabbed || _isBeingPetted) return;
             _socialTarget = partner;
+            _nuzzleFacingLeft = faceLeft;
             _aiState = PetAiState.SocialNuzzle;
             _aiTimer = duration;
             _stateElapsed = 0f;
             _socialHeartCooldown = 0.25f;
             _happyTimer = Math.Max(_happyTimer, duration);
             SocialCooldown = 7.0f;
+            RequestFacingLeft(faceLeft, true);
         }
 
         public void NotifyWumCollision(CatAgent other, SoftBodyMesh.CatCollisionResult col, double nowSec)
@@ -763,12 +834,16 @@ namespace MochiCatPet
                         }
                     }
 
-                    // Gentle curious head-tilt toward nearby cursor when calmly idle
+                    // Gentle curious head-tilt & smooth horizontal turn toward nearby cursor when calmly idle!
                     if (_aiState == PetAiState.Idle && !Mesh.IsGrabbed && !_isBeingPetted)
                     {
-                        if (distToCur < Mesh.PetWidth * 2.5f)
+                        if (distToCur < Mesh.PetWidth * 2.8f)
                         {
                             Mesh.TargetTiltBias = Clamp(dcxCur / (Mesh.PetWidth * 3.5f), -0.14f, 0.14f);
+                            if (Math.Abs(dcxCur) > Mesh.PetWidth * 0.55f)
+                            {
+                                RequestFacingLeft(dcxCur < 0f, false);
+                            }
                         }
                         else
                         {
@@ -792,6 +867,13 @@ namespace MochiCatPet
 
             // 3. Autonomous Desktop Pet AI & Wum-to-Wum Social Interactions!
             UpdateAi(dt, nowSec, curWorkArea, workAreas, ledges, allCats, cursorNearGrounded, hasCursor ? curPt.X : Mesh.ComX, hasCursor ? curPt.Y : Mesh.ComY);
+
+            // Smooth horizontal flip animation + face motion direction when bouncing fast through air
+            if (!Mesh.IsGrabbed && !Mesh.IsGrounded && _aiState != PetAiState.SocialNuzzle && Math.Abs(Mesh.ComVx) > 260f * scale)
+            {
+                RequestFacingLeft(Mesh.ComVx < 0f, false);
+            }
+            UpdateTurnAnimation(dt);
 
             // 4. Step Soft-Body Jelly Physics across ALL connected monitors!
             Mesh.Step(dt, workAreas, ledges, _settings.WindowLedges, (float)nowSec);
@@ -949,6 +1031,7 @@ namespace MochiCatPet
                     break;
 
                 case PetAiState.PreJump:
+                    RequestFacingLeft(_hopDir < 0, false);
                     Mesh.TargetSquashX = 1.18f;
                     Mesh.TargetSquashY = 0.80f;
                     Mesh.TargetTiltBias = _hopDir * 0.12f;
@@ -1005,6 +1088,7 @@ namespace MochiCatPet
                         _aiTimer = 1.5f;
                         break;
                     }
+                    RequestFacingLeft(_hopDir < 0, false);
                     Mesh.TargetTiltBias = _hopDir * 0.08f;
                     _waddleStepTimer -= dt;
                     if (_waddleStepTimer <= 0f && Mesh.IsGrounded)
@@ -1114,16 +1198,18 @@ namespace MochiCatPet
                     break;
 
                 case PetAiState.LookAround:
-                    // 左右歪头卖萌张望!
-                    if (_stateElapsed < 0.85f)
+                    // 左右反转张望卖萌!
+                    if (_stateElapsed < 0.90f)
                     {
-                        Mesh.TargetTiltBias = -0.25f;
+                        RequestFacingLeft(true, false);
+                        Mesh.TargetTiltBias = -0.22f;
                         Mesh.TargetSquashX = 1.03f;
                         Mesh.TargetSquashY = 0.98f;
                     }
-                    else if (_stateElapsed < 1.75f)
+                    else if (_stateElapsed < 1.80f)
                     {
-                        Mesh.TargetTiltBias = 0.25f;
+                        RequestFacingLeft(false, false);
+                        Mesh.TargetTiltBias = 0.22f;
                         Mesh.TargetSquashX = 1.03f;
                         Mesh.TargetSquashY = 0.98f;
                     }
@@ -1259,6 +1345,7 @@ namespace MochiCatPet
                     float sdy = _socialTarget.Mesh.ComY - Mesh.ComY;
                     float sdist = Math.Abs(sdx);
                     _hopDir = sdx >= 0f ? 1 : -1;
+                    RequestFacingLeft(_hopDir < 0, false);
 
                     if (_socialWantStack && sdist < Mesh.PetWidth * 1.65f && Math.Abs(sdy) < Mesh.PetHeight * 1.2f && Mesh.IsGrounded)
                     {
@@ -1271,10 +1358,11 @@ namespace MochiCatPet
 
                     if (!_socialWantStack && sdist < Mesh.PetWidth * 0.98f && Math.Abs(sdy) < Mesh.PetHeight * 0.9f && Mesh.IsGrounded)
                     {
-                        // Arrived next to partner! Start mutual cuddly nuzzle!
+                        // Arrived next to partner! Lock strictly face-to-face for cuddly nuzzling!
                         float dur = 2.6f + (float)_rng.NextDouble() * 1.4f;
-                        TriggerStartNuzzle(_socialTarget, dur);
-                        _socialTarget.TriggerStartNuzzle(this, dur);
+                        bool iAmOnLeft = (Mesh.ComX <= _socialTarget.Mesh.ComX);
+                        TriggerStartNuzzle(_socialTarget, dur, !iAmOnLeft);
+                        _socialTarget.TriggerStartNuzzle(this, dur, iAmOnLeft);
                         _sound.Play(CatSoundKind.Purr, _settings.SoundEnabled, nowSec);
                         break;
                     }
@@ -1325,7 +1413,7 @@ namespace MochiCatPet
                     break;
 
                 case PetAiState.SocialNuzzle:
-                    // 两只 wum 软软地靠在一起贴贴蹭蹭 + 冒爱心！
+                    // 两只 wum 固定面对面靠在一起软软贴贴蹭蹭 + 冒爱心！
                     if (_socialTarget == null || _socialTarget.Mesh.IsGrabbed)
                     {
                         _socialTarget = null;
@@ -1334,7 +1422,12 @@ namespace MochiCatPet
                         break;
                     }
                     float ndx = _socialTarget.Mesh.ComX - Mesh.ComX;
-                    float leanDir = ndx >= 0f ? 1f : -1f;
+                    // Only swap locked facing if they clearly crossed past each other (hysteresis avoids cheek-bump flicker)
+                    if (_nuzzleFacingLeft && ndx > Mesh.PetWidth * 0.35f) _nuzzleFacingLeft = false;
+                    else if (!_nuzzleFacingLeft && ndx < -Mesh.PetWidth * 0.35f) _nuzzleFacingLeft = true;
+
+                    float leanDir = _nuzzleFacingLeft ? -1f : 1f;
+                    RequestFacingLeft(_nuzzleFacingLeft, true);
                     float rub = (float)Math.Sin(_stateElapsed * 7.5f);
                     Mesh.TargetTiltBias = leanDir * (0.18f + 0.06f * rub);
                     Mesh.TargetSquashX = 1.07f + 0.03f * rub;
